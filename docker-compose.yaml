@@ -1,0 +1,77 @@
+services:
+  srs:
+    image: ossrs/srs:latest
+    container_name: srs-server
+    # 特权模式（某些功能需要）
+    privileged: true
+    # 重启策略：除非手动停止，否则总是重启
+    restart: unless-stopped
+    # 保持标准输入打开
+    stdin_open: true
+    # 分配伪终端
+    tty: true
+    volumes:
+      # 挂载 SRS 配置文件
+      - ./srs.conf:/usr/local/srs/conf/srs.conf
+      # 持久化 HLS 分片和日志
+      - ./data/hls:/usr/local/srs/objs/nginx/html
+      - ./data/logs:/usr/local/srs/objs/logs
+      # 挂载 TLS 证书（占位符：请将 ${TLS_CERT_DIR} 改为你的证书目录，如 /root/tls/your-domain.com）
+      - ${TLS_CERT_DIR}/fullchain.pem:/usr/local/srs/conf/server.crt
+      - ${TLS_CERT_DIR}/key.pem:/usr/local/srs/conf/server.key
+    # 环境变量（占位符：SRS_DOMAIN 请改为你的域名，如 sh.your-domain.com）
+    environment:
+      - CANDIDATE=${SRS_DOMAIN}
+      - SRS_TLS_CERT=/usr/local/srs/conf/server.crt
+      - SRS_TLS_KEY=/usr/local/srs/conf/server.key
+      - SRS_CONFIG_FILE=/usr/local/srs/conf/srs.conf
+    # 端口映射
+    ports:
+      # 基础流媒体端口
+      - "1935:1935"        # RTMP
+      # HTTP API端口（内部使用，不对外暴露）
+      #- "1985:1985"        # HTTP API
+      # HTTP 流媒体端口（内部使用，不对外暴露）
+      #- "8080:8080"        # HTTP (FLV/HLS)
+      # WebRTC 媒体端口（UDP+TCP）
+      - "8000:8000/udp"    # WebRTC UDP
+      - "8000:8000"        # WebRTC TCP
+      # 其他补充端口
+      - "10080:10080/udp"  # SRT
+      - "5060:5060/udp"    # SIP
+    # 临时文件系统（提升性能）
+    tmpfs:
+      - /tmp
+    stop_grace_period: 30s
+    depends_on:
+      - hooks
+
+  # Nginx 反向代理服务器
+  nginx:
+    image: nginx:alpine
+    container_name: srs-nginx
+    restart: unless-stopped
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${TLS_CERT_DIR}/fullchain.pem:/etc/nginx/ssl/server.crt:ro
+      - ${TLS_CERT_DIR}/key.pem:/etc/nginx/ssl/server.key:ro
+    ports:
+      - "2443:443"        # HTTPS 反向代理（外部2443映射到内部443）
+    depends_on:
+      - srs
+
+  # SRS HTTP Hooks 回调服务器
+  hooks:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: srs-hooks
+    restart: unless-stopped
+    environment:
+      # 推流鉴权密钥（占位符：请改为你的密钥，推流 URL 的 param 或 stream 中需包含此密钥）
+      - SRS_HOOKS_SECRET=${SRS_HOOKS_SECRET}
+    volumes:
+      - ./hooks.py:/app/hooks.py
+    # 不需要暴露端口到宿主机，只在 Docker 网络内访问
+    # ports:
+    #   - "8085:8085"        # HTTP Hooks API
